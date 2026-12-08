@@ -57,20 +57,46 @@ const state = {
   step: fromHash() ?? clamp(saved.step ?? 1),
   mode: startView,
   sel: null,
+  marking: false,
 };
+
+// Отметки «деталь поставлена» хранятся только на этом устройстве: слой → список «тип:номер».
+const marks = saved.marks && typeof saved.marks === 'object' ? saved.marks : {};
+const markedCount = (step) => (marks[step] ? marks[step].length : 0);
+function storeMarks() {
+  const list = viewer
+    .layer(state.step)
+    .filter(([t, i]) => viewer.isDone(t, i))
+    .map(([t, i]) => `${t}:${i}`);
+  if (list.length) marks[state.step] = list;
+  else delete marks[state.step];
+  save({ marks });
+}
+function loadMarks(step) {
+  const set = new Set(marks[step] || []);
+  for (const [t, i] of viewer.layer(step)) viewer.setDone(t, i, set.has(`${t}:${i}`));
+}
 
 // ---- тема
 const theme = () => {
   const css = getComputedStyle(document.documentElement);
   const v = (name) => css.getPropertyValue(name).trim();
-  viewer.setTheme({ bg: v('--scene'), fade: v('--fade'), fadeEdge: v('--fade-edge') });
+  viewer.setTheme({
+    bg: v('--scene'),
+    fade: v('--fade'),
+    fadeEdge: v('--fade-edge'),
+    done: v('--done'),
+    doneEdge: v('--done-edge'),
+  });
 };
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', theme);
 
 // ---- список деталей слоя
+let chips = [];
 function renderParts() {
   const box = $('parts');
   box.textContent = '';
+  chips = [];
   const items = [...stepParts[state.step]].map(([key, count]) => {
     const [type, color] = key.split(':').map(Number);
     return { key, type, color, count };
@@ -86,7 +112,7 @@ function renderParts() {
     img.src = viewer.thumbnail(it.type, it.color);
     const text = document.createElement('div');
     const b = document.createElement('b');
-    b.textContent = `${it.count} шт.`;
+    chips.push({ ...it, btn, b });
     const span = document.createElement('span');
     span.textContent = `${model.types[it.type].name} · ${model.colors[it.color].name}`;
     text.append(b, span);
@@ -100,6 +126,38 @@ function renderParts() {
     box.append(btn);
   }
   box.scrollLeft = 0;
+  refreshProgress();
+}
+
+// Счётчики слоя: в шапке и на плашках деталей. Вызывается после каждой отметки.
+function refreshProgress() {
+  const left = new Map();
+  let marked = 0;
+  for (const [t, i] of viewer.layer(state.step)) {
+    if (viewer.isDone(t, i)) marked++;
+    else {
+      const key = `${t}:${model.inst[t].color[i]}`;
+      left.set(key, (left.get(key) || 0) + 1);
+    }
+  }
+  for (const c of chips) {
+    const rest = left.get(c.key) || 0;
+    c.btn.classList.toggle('complete', rest === 0);
+    if (rest === c.count) c.b.textContent = `${c.count} шт.`;
+    else {
+      c.b.textContent = rest ? `ещё ${rest} ` : 'готово ';
+      const small = document.createElement('small');
+      small.textContent = `из ${c.count}`;
+      c.b.append(small);
+    }
+  }
+  const n = model.stepCount[state.step];
+  $('subtitle').textContent = marked
+    ? `Слой ${state.step} из ${model.steps} · отмечено ${marked} из ${n}`
+    : `Слой ${state.step} из ${model.steps} · ${n} ${plural(n, 'деталь', 'детали', 'деталей')}`;
+  $('btn-reset').hidden = !state.marking || marked === 0;
+  $('btn-all').hidden = !state.marking || marked === n;
+  return { marked, total: n };
 }
 
 let hintTimer = 0;
@@ -121,8 +179,7 @@ function go(step, { fromSlider = false } = {}) {
     viewer.setSelection(null);
   }
   viewer.setStep(step);
-  const n = model.stepCount[step];
-  $('subtitle').textContent = `Слой ${step} из ${model.steps} · ${n} ${plural(n, 'деталь', 'детали', 'деталей')}`;
+  loadMarks(step);
   $('step-now').textContent = step;
   $('step-all').textContent = `/ ${model.steps}`;
   if (!fromSlider) $('slider').value = step;
@@ -152,6 +209,9 @@ addEventListener('hashchange', () => {
 // ---- вид
 function view(mode) {
   state.mode = mode;
+  // в 3D детали загораживают друг друга, поэтому отмечать можно только сверху
+  if (mode !== 'top') marking(false);
+  $('btn-mark').parentElement.hidden = mode !== 'top';
   viewer.setView(mode);
   fade(fadeByMode[mode]);
   $('btn-top').setAttribute('aria-pressed', String(mode === 'top'));
@@ -160,6 +220,97 @@ function view(mode) {
 }
 $('btn-top').addEventListener('click', () => view('top'));
 $('btn-3d').addEventListener('click', () => view('3d'));
+
+// ---- отметка поставленных деталей
+function marking(on) {
+  state.marking = on;
+  viewer.setMarking(on);
+  $('btn-mark').setAttribute('aria-pressed', String(on));
+  refreshProgress();
+}
+$('btn-mark').addEventListener('click', () => {
+  marking(!state.marking);
+  hint(state.marking ? 'Касание или движение пальцем ставит отметку. Карту двигают два пальца' : 'Отметка выключена');
+});
+
+function afterMarks() {
+  const { marked, total } = refreshProgress();
+  if (marked === total) hint('Слой собран — можно листать дальше');
+}
+$('btn-all').addEventListener('click', () => {
+  for (const [t, i] of viewer.layer(state.step)) viewer.setDone(t, i, true);
+  storeMarks();
+  afterMarks();
+});
+$('btn-reset').addEventListener('click', () => {
+  if (markedCount(state.step) > 5 && !confirm('Сбросить все отметки этого слоя?')) return;
+  for (const [t, i] of viewer.layer(state.step)) viewer.setDone(t, i, false);
+  storeMarks();
+  refreshProgress();
+  hint('Отметки слоя сброшены');
+});
+
+// Один палец отмечает, второй палец отменяет отметку и отдаёт жест карте.
+// Первое касание ждёт чуть-чуть: вдруг это начало жеста двумя пальцами.
+const pointers = new Set();
+let paint = null;
+function paintAt(x, y) {
+  const hit = viewer.pick(x, y);
+  if (!hit) return;
+  const cur = viewer.isDone(hit.type, hit.index);
+  if (paint.action === null) paint.action = !cur; // начали с отмеченной — снимаем, иначе ставим
+  if (cur !== paint.action) {
+    viewer.setDone(hit.type, hit.index, paint.action);
+    paint.changed = true;
+    refreshProgress();
+  }
+}
+function paintStart() {
+  if (!paint || paint.started) return;
+  paint.started = true;
+  clearTimeout(paint.timer);
+  paintAt(paint.x, paint.y);
+}
+function paintEnd(apply) {
+  if (!paint) return;
+  clearTimeout(paint.timer);
+  if (apply && !paint.started) paintStart();
+  const changed = paint.changed;
+  paint = null;
+  if (changed) {
+    storeMarks();
+    afterMarks();
+  }
+}
+viewer.canvas.addEventListener('pointerdown', (e) => {
+  pointers.add(e.pointerId);
+  if (!state.marking) return;
+  if (pointers.size > 1) return paintEnd(false);
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
+  paint = { id: e.pointerId, action: null, started: false, changed: false, x: e.clientX, y: e.clientY };
+  paint.timer = setTimeout(paintStart, 120);
+});
+viewer.canvas.addEventListener('pointermove', (e) => {
+  if (!paint || e.pointerId !== paint.id) return;
+  const dx = e.clientX - paint.x;
+  const dy = e.clientY - paint.y;
+  const dist = Math.hypot(dx, dy);
+  if (!paint.started) {
+    if (dist < 6) return;
+    paintStart();
+  }
+  // быстрый палец проскакивает детали между событиями — проходим отрезок с шагом
+  const n = Math.max(1, Math.ceil(dist / 5));
+  for (let k = 1; k <= n; k++) paintAt(paint.x + (dx * k) / n, paint.y + (dy * k) / n);
+  paint.x = e.clientX;
+  paint.y = e.clientY;
+});
+const pointerGone = (apply) => (e) => {
+  pointers.delete(e.pointerId);
+  if (paint && e.pointerId === paint.id) paintEnd(apply);
+};
+viewer.canvas.addEventListener('pointerup', pointerGone(true));
+viewer.canvas.addEventListener('pointercancel', pointerGone(false));
 
 // ---- приглушение собранных слоёв
 function fade(on) {

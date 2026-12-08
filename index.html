@@ -37,6 +37,20 @@
           <button id="btn-top" type="button" aria-pressed="true">Сверху</button>
           <button id="btn-3d" type="button" aria-pressed="false">3D</button>
         </div>
+        <div class="mark">
+          <button id="btn-reset" class="mini" type="button" title="Сбросить отметки слоя" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.6-5.9" /><path d="M4 4v4.5h4.5" /></svg>
+            <span class="sr">Сбросить отметки слоя</span>
+          </button>
+          <button id="btn-all" class="mini" type="button" title="Отметить весь слой" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m2.5 12.5 4 4 8-9" /><path d="m11.5 15.5 1 1 8.5-9.5" /></svg>
+            <span class="sr">Отметить весь слой</span>
+          </button>
+          <button id="btn-mark" class="mark-btn" type="button" aria-pressed="false">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" /></svg>
+            Отмечать
+          </button>
+        </div>
         <div id="hint" class="hint" hidden></div>
         <div id="done" class="done" hidden>Готово — котёнок собран</div>
       </main>

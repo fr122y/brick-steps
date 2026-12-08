@@ -1,6 +1,7 @@
 import {
   Color,
   DoubleSide,
+  DynamicDrawUsage,
   Float32BufferAttribute,
   Group,
   InstancedBufferAttribute,
@@ -33,20 +34,24 @@ const COMMON_VERT = /* glsl */ `
   attribute vec3 iEdge;
   attribute float iStep;
   attribute float iCode;
+  attribute float iDone;
   uniform float uStep;
   uniform float uFade;
   uniform float uSel;
   uniform float uSelType;
   uniform vec3 uFadeColor;
   uniform vec3 uFadeEdge;
+  uniform vec3 uDoneColor;
+  uniform vec3 uDoneEdge;
   uniform vec3 uBg;
   varying vec3 vColor;
 
   vec3 rot(vec3 v) { return vec3(dot(iR0, v), dot(iR1, v), dot(iR2, v)); }
 
-  // 0 — деталь текущего шага, 1 — уже поставлена, 2 — приглушена выбором в списке деталей
+  // 0 — деталь текущего слоя, 1 — нижние слои, 2 — приглушена выбором в списке, 3 — отмечена как поставленная
   float state() {
     if (iStep < uStep - 0.5) return 1.0;
+    if (iDone > 0.5) return 3.0;
     if (uSel > -0.5 && !(uSelType > 0.5 && abs(iCode - uSel) < 0.5)) return 2.0;
     return 0.0;
   }
@@ -61,7 +66,8 @@ const FACE_VERT = /* glsl */ `
     float s = state();
     vec3 c = iColor;
     if (s > 0.5 && s < 1.5 && uFade > 0.5) c = uFadeColor;
-    if (s > 1.5) c = mix(c, uBg, 0.72);
+    if (s > 1.5 && s < 2.5) c = mix(c, uBg, 0.72);
+    if (s > 2.5) c = uDoneColor;
     vColor = c * shade;
     gl_Position = projectionMatrix * modelViewMatrix * vec4(rot(position) + iPos, 1.0);
   }
@@ -73,7 +79,8 @@ const EDGE_VERT = /* glsl */ `
     float s = state();
     vec3 c = iEdge;
     if (s > 0.5 && s < 1.5 && uFade > 0.5) c = uFadeEdge;
-    if (s > 1.5) c = mix(c, uBg, 0.72);
+    if (s > 1.5 && s < 2.5) c = mix(c, uBg, 0.72);
+    if (s > 2.5) c = uDoneEdge;
     vColor = c;
     gl_Position = projectionMatrix * modelViewMatrix * vec4(rot(position) + iPos, 1.0);
   }
@@ -102,6 +109,8 @@ export function createViewer(container, model) {
     uSel: { value: -1 },
     uFadeColor: { value: new Vector3() },
     uFadeEdge: { value: new Vector3() },
+    uDoneColor: { value: new Vector3() },
+    uDoneEdge: { value: new Vector3() },
     uBg: { value: new Vector3() },
   };
 
@@ -112,7 +121,7 @@ export function createViewer(container, model) {
     edges: new Float32BufferAttribute(t.edges, 3),
   }));
 
-  function instanced(typeIdx, data, kind) {
+  function instanced(typeIdx, data, kind, done) {
     const g = new InstancedBufferGeometry();
     const base = baseGeo[typeIdx];
     if (kind === 'face') {
@@ -145,6 +154,7 @@ export function createViewer(container, model) {
     g.setAttribute('iEdge', new InstancedBufferAttribute(edge, 3));
     g.setAttribute('iStep', new InstancedBufferAttribute(new Float32Array(data.step), 1));
     g.setAttribute('iCode', new InstancedBufferAttribute(new Float32Array(data.color), 1));
+    g.setAttribute('iDone', done);
     g.instanceCount = n;
     return g;
   }
@@ -152,8 +162,11 @@ export function createViewer(container, model) {
   function partObjects(typeIdx, data, shared) {
     const selType = { value: 0 };
     const u = { ...shared, uSelType: selType };
+    // отметки «поставлено»: один буфер на грани и рёбра
+    const done = new InstancedBufferAttribute(new Float32Array(data.step.length), 1);
+    done.setUsage(DynamicDrawUsage);
     const face = new Mesh(
-      instanced(typeIdx, data, 'face'),
+      instanced(typeIdx, data, 'face', done),
       new ShaderMaterial({
         uniforms: u,
         vertexShader: FACE_VERT,
@@ -165,12 +178,12 @@ export function createViewer(container, model) {
       }),
     );
     const edges = new LineSegments(
-      instanced(typeIdx, data, 'edge'),
+      instanced(typeIdx, data, 'edge', done),
       new ShaderMaterial({ uniforms: u, vertexShader: EDGE_VERT, fragmentShader: FRAG }),
     );
     face.frustumCulled = false;
     edges.frustumCulled = false;
-    return { face, edges, selType };
+    return { face, edges, selType, done };
   }
 
   const parts = model.inst.map((data, typeIdx) => {
@@ -240,19 +253,84 @@ export function createViewer(container, model) {
 
   let step = 1;
   let mode = 'top';
+  let marking = false;
+
+  function applyGestures() {
+    if (mode === 'top') {
+      // «карта слоя»: один палец двигает (или отмечает детали в режиме отметки), два — двигают и масштабируют
+      controls.enableRotate = false;
+      controls.touches = { ONE: marking ? -1 : TOUCH.PAN, TWO: TOUCH.DOLLY_PAN };
+      controls.mouseButtons = { LEFT: marking ? -1 : MOUSE.PAN, MIDDLE: MOUSE.DOLLY, RIGHT: MOUSE.PAN };
+    } else {
+      controls.enableRotate = true;
+      controls.touches = { ONE: TOUCH.ROTATE, TWO: TOUCH.DOLLY_PAN };
+      controls.mouseButtons = { LEFT: MOUSE.ROTATE, MIDDLE: MOUSE.DOLLY, RIGHT: MOUSE.PAN };
+    }
+  }
+
+  function setMarking(on) {
+    marking = on;
+    applyGestures();
+  }
+
+  // ---- отметки и попадание пальцем в деталь текущего слоя (только вид сверху)
+  const extent = model.types.map((t) => {
+    let hx = 0;
+    let hz = 0;
+    for (let k = 0; k < t.pos.length; k += 3) {
+      hx = Math.max(hx, Math.abs(t.pos[k]));
+      hz = Math.max(hz, Math.abs(t.pos[k + 2]));
+    }
+    return [hx, hz];
+  });
+  const probe = new Vector3();
+
+  function pick(clientX, clientY) {
+    const r = renderer.domElement.getBoundingClientRect();
+    camera.updateMatrixWorld();
+    probe.set(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1, 0).unproject(camera);
+    const x = probe.x;
+    const z = -probe.z; // обратно в координаты модели
+    for (let t = 0; t < parts.length; t++) {
+      const d = model.inst[t];
+      for (let i = parts[t].upTo[step - 1]; i < parts[t].upTo[step]; i++) {
+        const dx = x - d.pos[i * 3];
+        const dz = z - d.pos[i * 3 + 2];
+        const lx = d.rot[i * 9] * dx + d.rot[i * 9 + 6] * dz;
+        const lz = d.rot[i * 9 + 2] * dx + d.rot[i * 9 + 8] * dz;
+        if (Math.abs(lx) <= extent[t][0] && Math.abs(lz) <= extent[t][1]) return { type: t, index: i };
+      }
+    }
+    return null;
+  }
+
+  const isDone = (type, index) => parts[type].done.array[index] > 0.5;
+
+  function setDone(type, index, value) {
+    const a = parts[type].done;
+    a.array[index] = value ? 1 : 0;
+    a.needsUpdate = true;
+    invalidate();
+  }
+
+  // все детали слоя как пары [тип, номер]
+  function layer(s) {
+    const out = [];
+    for (let t = 0; t < parts.length; t++) {
+      for (let i = parts[t].upTo[s - 1]; i < parts[t].upTo[s]; i++) out.push([t, i]);
+    }
+    return out;
+  }
   const layerY = (s) => -model.stepY[s] + 8; // середина слоя в мировых координатах
   const fitZoom = (w, h) => Math.min((FRUSTUM * aspect) / w, FRUSTUM / h);
 
   function setView(next) {
     mode = next;
     if (mode === 'top') {
-      // «карта слоя»: строго сверху, один палец двигает, два — масштаб
+      // «карта слоя»: строго сверху
       controls.target.set(center.x, layerY(step), center.z);
       camera.position.set(center.x, layerY(step) + DIST, center.z + DIST * 1e-4);
       camera.zoom = fitZoom(sizeX * 1.06, sizeZ * 1.06);
-      controls.enableRotate = false;
-      controls.touches = { ONE: TOUCH.PAN, TWO: TOUCH.DOLLY_PAN };
-      controls.mouseButtons = { LEFT: MOUSE.PAN, MIDDLE: MOUSE.DOLLY, RIGHT: MOUSE.PAN };
     } else {
       // общий вид на уже собранную часть
       const builtTop = layerY(step) + 12;
@@ -261,10 +339,8 @@ export function createViewer(container, model) {
       controls.target.set(center.x, cy, center.z);
       camera.position.copy(controls.target).add(new Vector3(0.62, 0.6, 1).normalize().multiplyScalar(DIST));
       camera.zoom = fitZoom(r * 2.02, r * 2.02);
-      controls.enableRotate = true;
-      controls.touches = { ONE: TOUCH.ROTATE, TWO: TOUCH.DOLLY_PAN };
-      controls.mouseButtons = { LEFT: MOUSE.ROTATE, MIDDLE: MOUSE.DOLLY, RIGHT: MOUSE.PAN };
     }
+    applyGestures();
     camera.updateProjectionMatrix();
     controls.update();
     invalidate();
@@ -298,11 +374,13 @@ export function createViewer(container, model) {
     invalidate();
   }
 
-  function setTheme({ bg, fade, fadeEdge }) {
+  function setTheme({ bg, fade, fadeEdge, done, doneEdge }) {
     scene.background.set(`#${bg.replace('#', '')}`);
     uniforms.uBg.value.set(...rgb(bg));
     uniforms.uFadeColor.value.set(...rgb(fade));
     uniforms.uFadeEdge.value.set(...rgb(fadeEdge));
+    uniforms.uDoneColor.value.set(...rgb(done));
+    uniforms.uDoneEdge.value.set(...rgb(doneEdge));
     invalidate();
   }
 
@@ -333,6 +411,8 @@ export function createViewer(container, model) {
       uSel: { value: -1 },
       uFadeColor: { value: new Vector3() },
       uFadeEdge: { value: new Vector3() },
+      uDoneColor: { value: new Vector3() },
+      uDoneEdge: { value: new Vector3() },
       uBg: { value: new Vector3() },
     };
     const o = partObjects(
@@ -361,5 +441,19 @@ export function createViewer(container, model) {
   }
 
   resize();
-  return { setStep, setView, setFade, setSelection, setTheme, thumbnail, invalidate, getMode: () => mode };
+  return {
+    canvas: renderer.domElement,
+    setStep,
+    setView,
+    setFade,
+    setSelection,
+    setTheme,
+    setMarking,
+    pick,
+    isDone,
+    setDone,
+    layer,
+    thumbnail,
+    invalidate,
+  };
 }

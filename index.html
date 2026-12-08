@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="robots" content="noindex, nofollow, noarchive" />
+    <meta name="theme-color" content="#f6f3ee" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#15171b" media="(prefers-color-scheme: dark)" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="./icon.svg" />
+    <title>Котёнок — сборка по слоям</title>
+  </head>
+  <body>
+    <div id="app">
+      <header class="bar">
+        <div class="title">
+          <h1>Котёнок</h1>
+          <p id="subtitle">&nbsp;</p>
+        </div>
+        <div class="tools">
+          <button id="btn-fade" class="icon-btn" type="button" aria-pressed="true" title="Приглушать собранные слои">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 3 8l9 5 9-5-9-5Z" /><path d="m3 12 9 5 9-5" opacity=".55" /><path d="m3 16 9 5 9-5" opacity=".3" /></svg>
+            <span class="sr">Приглушать собранные слои</span>
+          </button>
+          <button id="btn-wake" class="icon-btn" type="button" aria-pressed="false" title="Не гасить экран">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" /><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" /></svg>
+            <span class="sr">Не гасить экран</span>
+          </button>
+        </div>
+      </header>
+
+      <main class="stage">
+        <div id="view"></div>
+        <div class="seg" role="group" aria-label="Вид">
+          <button id="btn-top" type="button" aria-pressed="true">Сверху</button>
+          <button id="btn-3d" type="button" aria-pressed="false">3D</button>
+        </div>
+        <div id="hint" class="hint" hidden></div>
+        <div id="done" class="done" hidden>Готово — котёнок собран</div>
+      </main>
+
+      <section class="tray" aria-label="Детали этого слоя">
+        <div id="parts" class="parts"></div>
+      </section>
+
+      <footer class="dock">
+        <div class="progress" aria-hidden="true"><i id="progress"></i></div>
+        <div class="row">
+          <button id="btn-prev" class="nav" type="button" aria-label="Предыдущий слой">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 5-7 7 7 7" /></svg>
+          </button>
+          <div class="mid">
+            <div class="count"><b id="step-now">1</b><span id="step-all">/ 1</span></div>
+            <input id="slider" type="range" min="1" max="1" step="1" value="1" aria-label="Слой" />
+          </div>
+          <button id="btn-next" class="nav primary" type="button" aria-label="Следующий слой">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9.5 5 7 7-7 7" /></svg>
+          </button>
+        </div>
+      </footer>
+    </div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
